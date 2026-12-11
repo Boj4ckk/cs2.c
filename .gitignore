@@ -1,0 +1,39 @@
+# Build outputs
+out/
+*.o
+*.so
+*.so.tmp
+*.optixir
+
+# Local data, baked maps, Valve assets, and oracle dumps (never commit copyrighted assets)
+data/
+*.cs2map
+*.cs2mdl
+*.vpk
+*.vpk_c
+*.vpost_c
+*.bin
+*.ppm
+*.png
+*.jpg
+*.mp4
+
+# External SDK headers fetched via docs/SETUP.md
+third_party/optix-dev/
+
+# Python caches
+__pycache__/
+*.pyc
+.venv/
+
+# Internal workspace tracking logs
+AGENTS.md
+DEVLOG.md
+GOAL.md
+SPEC.md
+
+# Editor / OS clutter
+.DS_Store
+*.bak
+*.tmp
+*.swp

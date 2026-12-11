@@ -1,0 +1,48 @@
+# cs2.c configuration -- all simulation and rendering knobs exposed directly (no forced tier presets).
+# Relative data/ paths automatically expand to $CS2_DATA_DIR/... when CS2_DATA_DIR is set.
+
+sim:
+  map: data/cache/de_dust2.cs2map
+  num_envs: 4096
+  mode: 4                    # 0=arena, 1=flat, 2=aim, 3=duel, 4=fullmap_1v1
+  ticks_per_frame: 2         # 64 Hz physics / 2 = 32 Hz (matches CS1K dataset); 3 = 21.3 Hz
+  auto_reset: true
+  seed: 42
+
+render:
+  backend: optix             # native | cuda_fast (~334k FPS bit-exact) | optix (~945k FPS, 48.5 dB)
+  width: 64
+  height: 64
+  fov_deg: 90.0              # horizontal FOV in degrees (Valve 4:3 90 deg scaled to aspect)
+  output_depth: false
+
+  # Core geometry & visibility
+  draw_viewmodel: true
+  draw_players: true
+  shadows: false             # false = baked Valve lightmap shadows; true = dynamic raytraced sun shadows
+  aa_samples: 1              # 1 or 2 (2x rotated-grid SSAA, native backend)
+  continuous_skinning: false # true = live GPU bone skinning + 14-level BVH refit (native backend)
+
+  # Isolated multi-pass post-processing (native backend, 0.0 = off)
+  ssao_strength: 0.0         # 0.0 off; 0.28 recommended for visual parity
+  ssao_radius: 16.0          # world inches
+  bloom_scale: 0.0           # 0.0 off; 1.0 Valve .vpost quarter-res separable HDR bloom
+  use_vpost_tonemap: false   # true = per-map Valve .vpost_c tonemap curve
+  use_vpost_fog: false       # true = per-map Valve HDR skybox env_cubemap_fog
+  use_local_lights: false    # true = up to 64 Valve light_omni2/rect/barn local lights
+  lut_strength: 0.0          # 0.0 off; 1.0 hardware 32^3 3D LUT color correction
+  contact_ao: 0.0            # 0.0 off; 0.45 grounded foot contact shadow AO
+  gamma: 0.0                 # 0.0 = 2.2 (CS2 r_fullscreen_gamma)
+  exposure_override: 0.0     # 0.0 = auto exposure
+
+  # Loadout & cosmetics
+  knife_id: 0                # 0=default; 500=Bayonet, 507=Karambit, 508=M9, 509=Tactical, 515=Butterfly, 518=Canis, 522=Stiletto, 523=Talon
+  weapon_skin: 0             # 0=default, 1=fade, 2=crimson_web, 3=ruby, 4=asiimov, 5=redline, 6=printstream
+  glove_skin: 0              # 0=default, 1=crimson_kimono, 2=vice, 3=specialist_fade
+  viewmodel_fov: 68.0
+  viewmodel_offset: [2.5, 0.0, -1.5]
+
+assets:
+  vprof_dir: data/vpost
+  skel_bin: data/cache/cs2_skel.bin
+  optix_ir: out/obj/optix_device.optixir
