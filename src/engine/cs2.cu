@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <vector>
 #include <cuda_runtime.h>
 #include "engine/types.h"
 #include "engine/map_loader.h"
@@ -117,6 +118,136 @@ CS2WM_EXPORT void* cs2_wm_create(const char* cs2map_path, int num_envs, int widt
     w->cfg.shadows = shadows ? 1 : 0;
     w->cfg.draw_viewmodel = 1;
     w->cfg.draw_players = 1;
+    w->cfg.output_depth = 0;
+    e = cs2_sim_reset_gpu(w->d_envs, num_envs, &w->dmap, seed, (uint8_t)w->mode, 0);
+    if (!e) e = (int)cudaDeviceSynchronize();
+    if (e) { set_err(e, "initial reset"); cs2_wm_destroy(w); return NULL; }
+    return w;
+}
+
+
+/* ---------------------------------------------------------------------------
+ * Arene synthetique : une map minimale construite en memoire (sol + 4 murs),
+ * sans aucun fichier .cs2map ni asset Steam. Adaptee de src/tools/bench.cu.
+ * ------------------------------------------------------------------------- */
+static void cs2wm_build_synthetic_map(CS2Map* hm) {
+    memset(hm, 0, sizeof(*hm));
+    hm->hdr.magic = CS2_MAP_MAGIC;
+    hm->hdr.version = CS2_MAP_VERSION;
+    snprintf(hm->hdr.map_name, sizeof(hm->hdr.map_name), "synthetic_arena");
+    hm->hdr.world_min[0] = -512.f; hm->hdr.world_min[1] = -512.f; hm->hdr.world_min[2] = 0.f;
+    hm->hdr.world_max[0] =  512.f; hm->hdr.world_max[1] =  512.f; hm->hdr.world_max[2] = 256.f;
+    hm->hdr.sun_dir[0] = 0.45f; hm->hdr.sun_dir[1] = 0.35f; hm->hdr.sun_dir[2] = 0.82f;
+    hm->hdr.sun_color[0] = 1.0f; hm->hdr.sun_color[1] = 0.95f; hm->hdr.sun_color[2] = 0.85f;
+    hm->hdr.sky_top[0] = 0.25f; hm->hdr.sky_top[1] = 0.48f; hm->hdr.sky_top[2] = 0.88f;
+    hm->hdr.sky_horizon[0] = 0.62f; hm->hdr.sky_horizon[1] = 0.76f; hm->hdr.sky_horizon[2] = 0.92f;
+    hm->hdr.tex_size = 64;
+
+    std::vector<CS2TriGeom> tris;
+    std::vector<CS2PhysTri> ptris;
+    std::vector<CS2VisTriAttr> attrs;
+    auto push_quad = [&](float ax, float ay, float az, float bx, float by, float bz,
+                         float cx, float cy, float cz, float dx, float dy, float dz,
+                         float nx, float ny, float nz, uint32_t mat_id) {
+        auto add = [&](float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
+                       float u0, float v0, float u1, float v1, float u2, float v2) {
+            CS2TriGeom g{};
+            g.v0[0] = x0; g.v0[1] = y0; g.v0[2] = z0;
+            g.e1[0] = x1 - x0; g.e1[1] = y1 - y0; g.e1[2] = z1 - z0;
+            g.e2[0] = x2 - x0; g.e2[1] = y2 - y0; g.e2[2] = z2 - z0;
+            tris.push_back(g);
+            CS2PhysTri pt{};
+            for (int k = 0; k < 3; ++k) { pt.v0[k] = g.v0[k]; pt.e1[k] = g.e1[k]; pt.e2[k] = g.e2[k]; }
+            pt.normal[0] = nx; pt.normal[1] = ny; pt.normal[2] = nz; pt.area = 100.f;
+            ptris.push_back(pt);
+            CS2VisTriAttr a{};
+            a.normal[0] = nx; a.normal[1] = ny; a.normal[2] = nz;
+            a.mat_id = mat_id;
+            a.uv0[0] = u0; a.uv0[1] = v0; a.uv1[0] = u1; a.uv1[1] = v1; a.uv2[0] = u2; a.uv2[1] = v2;
+            a.color_rgba8 = 0xFFFFFFFFu;
+            attrs.push_back(a);
+        };
+        add(ax, ay, az, bx, by, bz, cx, cy, cz, 0.f, 0.f, 4.f, 0.f, 4.f, 4.f);
+        add(ax, ay, az, cx, cy, cz, dx, dy, dz, 0.f, 0.f, 4.f, 4.f, 0.f, 4.f);
+    };
+    const float R = 512.f, H = 256.f;
+    push_quad(-R, -R, 0,  R, -R, 0,  R,  R, 0, -R,  R, 0,  0,  0, 1, 0);
+    push_quad(-R, -R, 0,  R, -R, 0,  R, -R, H, -R, -R, H,  0,  1, 0, 1);
+    push_quad( R, -R, 0,  R,  R, 0,  R,  R, H,  R, -R, H, -1,  0, 0, 1);
+    push_quad( R,  R, 0, -R,  R, 0, -R,  R, H,  R,  R, H,  0, -1, 0, 1);
+    push_quad(-R,  R, 0, -R, -R, 0, -R, -R, H, -R,  R, H,  1,  0, 0, 1);
+
+    const uint32_t nt = (uint32_t)tris.size();
+    CS2BVHNode root{};
+    root.bmin[0] = -R; root.bmin[1] = -R; root.bmin[2] = -1.f; root.left_first = -1;
+    root.bmax[0] =  R; root.bmax[1] =  R; root.bmax[2] = H + 1.f; root.count = (int32_t)nt;
+
+    hm->hdr.num_phys_nodes = 1; hm->hdr.num_phys_tris = nt;
+    hm->hdr.num_vis_nodes = 1;  hm->hdr.num_vis_tris = nt;
+    hm->hdr.num_materials = 2;  hm->hdr.num_textures = 2;
+    hm->hdr.num_ct_spawns = 1;  hm->hdr.num_t_spawns = 1;
+
+    CS2BVHNode* pn = (CS2BVHNode*)malloc(sizeof(CS2BVHNode)); pn[0] = root; hm->phys_nodes = pn;
+    CS2PhysTri* pt = (CS2PhysTri*)malloc(nt * sizeof(CS2PhysTri)); memcpy(pt, ptris.data(), nt * sizeof(CS2PhysTri)); hm->phys_tris = pt;
+    CS2BVHNode* vn = (CS2BVHNode*)malloc(sizeof(CS2BVHNode)); vn[0] = root; hm->vis_nodes = vn;
+    CS2TriGeom* vt = (CS2TriGeom*)malloc(nt * sizeof(CS2TriGeom)); memcpy(vt, tris.data(), nt * sizeof(CS2TriGeom)); hm->vis_tris = vt;
+    CS2VisTriAttr* va = (CS2VisTriAttr*)malloc(nt * sizeof(CS2VisTriAttr)); memcpy(va, attrs.data(), nt * sizeof(CS2VisTriAttr)); hm->vis_attrs = va;
+
+    CS2Material* mats = (CS2Material*)calloc(2, sizeof(CS2Material));
+    mats[0].tex_layer = 0; mats[0].pbr_layer = -1; mats[0].tex_layer2 = -1;
+    mats[0].base_color[0] = 0.78f; mats[0].base_color[1] = 0.70f; mats[0].base_color[2] = 0.56f; mats[0].base_color[3] = 1.f;
+    mats[0].uv_scale[0] = 1.f; mats[0].uv_scale[1] = 1.f; mats[0].roughness = 0.85f;
+    mats[1].tex_layer = 1; mats[1].pbr_layer = -1; mats[1].tex_layer2 = -1;
+    mats[1].base_color[0] = 0.65f; mats[1].base_color[1] = 0.42f; mats[1].base_color[2] = 0.32f; mats[1].base_color[3] = 1.f;
+    mats[1].uv_scale[0] = 1.f; mats[1].uv_scale[1] = 1.f; mats[1].roughness = 0.80f;
+    hm->materials = mats;
+
+    const size_t tsz = 2 * 64 * 64 * 4;
+    uint8_t* tex = (uint8_t*)malloc(tsz);
+    for (int t = 0; t < 2; ++t) {
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+            uint8_t* p = tex + ((t * 64 + y) * 64 + x) * 4;
+            int chk = ((x >> 3) ^ (y >> 3)) & 1;
+            p[0] = (uint8_t)(t == 0 ? (chk ? 205 : 180) : (chk ? 175 : 140));
+            p[1] = (uint8_t)(t == 0 ? (chk ? 185 : 160) : (chk ? 115 : 95));
+            p[2] = (uint8_t)(t == 0 ? (chk ? 145 : 125) : (chk ? 90 : 75));
+            p[3] = 255;
+        }
+    }
+    hm->textures_host = tex;
+    hm->file_buf = tex;
+    hm->hdr.ct_spawns[0].pos[0] = -256.f; hm->hdr.ct_spawns[0].pos[1] = 0.f; hm->hdr.ct_spawns[0].pos[2] = 2.f; hm->hdr.ct_spawns[0].yaw = 0.f;
+    hm->hdr.t_spawns[0].pos[0] =  256.f; hm->hdr.t_spawns[0].pos[1] = 0.f; hm->hdr.t_spawns[0].pos[2] = 2.f; hm->hdr.t_spawns[0].yaw = 180.f;
+}
+
+CS2WM_EXPORT void* cs2_wm_create_synthetic(int num_envs, int width, int height, int shadows,
+                                           int mode, uint32_t seed) {
+    g_err[0] = 0;
+    if (num_envs <= 0 || width <= 0 || height <= 0 || mode < 0 || mode > 4) {
+        set_err(-1, "cs2_wm_create_synthetic: invalid arguments (mode must be 0..4)");
+        return NULL;
+    }
+    CS2WM* w = (CS2WM*)calloc(1, sizeof(CS2WM));
+    if (!w) return NULL;
+    w->num_envs = num_envs;
+    w->mode = mode;
+    w->seed = seed;
+    cs2wm_build_synthetic_map(&w->hmap);
+    if (cs2_map_upload_gpu(&w->hmap, &w->dmap) != CS2_MAP_OK) {
+        snprintf(g_err, sizeof g_err, "upload: %s", cs2_map_last_error());
+        cs2_map_free_host(&w->hmap);
+        free(w);
+        return NULL;
+    }
+    int e = (int)cudaMalloc(&w->d_envs, sizeof(CS2EnvState) * (size_t)num_envs);
+    if (!e) e = (int)cudaMalloc(&w->d_acts, sizeof(CS2Action) * (size_t)num_envs);
+    if (e) { set_err(e, "cudaMalloc"); cs2_wm_destroy(w); return NULL; }
+    w->cfg.width = width;
+    w->cfg.height = height;
+    w->cfg.fov_deg = 90.0f;
+    w->cfg.shadows = shadows ? 1 : 0;
+    w->cfg.draw_viewmodel = 0;   /* pas de modeles dans l'arene */
+    w->cfg.draw_players = 0;
     w->cfg.output_depth = 0;
     e = cs2_sim_reset_gpu(w->d_envs, num_envs, &w->dmap, seed, (uint8_t)w->mode, 0);
     if (!e) e = (int)cudaDeviceSynchronize();

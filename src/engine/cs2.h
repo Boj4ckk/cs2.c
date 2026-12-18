@@ -19,6 +19,11 @@ int         cs2_wm_api_version(void);
 
 void* cs2_wm_create(const char* cs2map_path, int num_envs, int width, int height,
                     int shadows, int mode, uint32_t seed);
+
+/* Cree une simulation sur une arene synthetique generee en memoire.
+ * Aucun fichier .cs2map ni asset Steam requis. */
+void* cs2_wm_create_synthetic(int num_envs, int width, int height,
+                              int shadows, int mode, uint32_t seed);
 void  cs2_wm_destroy(void* handle);
 int   cs2_wm_reset(void* handle, uint32_t seed, uint64_t stream_ptr);
 
